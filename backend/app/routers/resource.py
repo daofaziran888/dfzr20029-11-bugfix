@@ -8,6 +8,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 
+from app.contracts import extract_idempotency_key
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
 
@@ -83,12 +84,28 @@ def get_entry(module: str, entry_id: int) -> dict[str, Any]:
 
 
 @router.post("/{module}", response_model=ActionResult)
-def create_entry(module: str, payload: EntryPayload) -> ActionResult:
+def create_entry(module: str, payload: EntryPayload, request: Request) -> ActionResult:
     service = require_service(module)
-    entry, missing = service.create_entry(payload.values)
+    idem_key = extract_idempotency_key(request, payload)
+    entry, missing, meta = service.create_entry(payload.values, idempotency_key=idem_key)
     if missing:
-        return ActionResult(ok=False, message=f"缺少必填字段：{'、'.join(missing)}")
-    return ActionResult(ok=True, message=f"{service.ENTITY}已登记", entry=entry)
+        return ActionResult(
+            ok=False,
+            message=f"缺少必填字段：{'、'.join(missing)}",
+            key=meta.get("key") or idem_key,
+            state=meta.get("state"),
+        )
+    return ActionResult(
+        ok=True,
+        message=meta.get("message", f"{service.ENTITY}已登记"),
+        entry=entry,
+        state=meta.get("state"),
+        replayed=bool(meta.get("replayed")),
+        key=meta.get("key") or idem_key,
+        receipt=meta.get("receipt"),
+        attempts=meta.get("attempts"),
+        recovery=meta.get("recovery"),
+    )
 
 
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
